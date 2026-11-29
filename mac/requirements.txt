@@ -1,0 +1,10 @@
+numpy
+sounddevice
+pyperclip
+anthropic
+rumps
+pyobjc-framework-Cocoa
+pyobjc-framework-Quartz
+pyobjc-framework-ApplicationServices
+faster-whisper>=1.1.0
+mlx-whisper; platform_machine == "arm64"

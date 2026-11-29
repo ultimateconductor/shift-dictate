@@ -1,53 +1,65 @@
 # Shift Dictate
 
-Hold **Left Shift**, talk, let go. Clean, punctuated text appears wherever your cursor is, in any app on Windows.
+Hold **Left Shift**, talk, let go. Clean, punctuated text appears wherever your cursor is, in any app.
 
-A free, open-source push-to-talk dictation tool:
+A free, open-source push-to-talk dictation tool for **Windows** and **macOS (beta)**:
 
-- **Speech-to-text runs locally** on your PC with [Whisper](https://github.com/SYSTRAN/faster-whisper) (on your NVIDIA GPU if you have one). Your voice never leaves your machine.
+- **Speech-to-text runs locally** on your computer with Whisper. Your voice never leaves your machine.
+  - Windows: [faster-whisper](https://github.com/SYSTRAN/faster-whisper) on your NVIDIA GPU (or CPU)
+  - Mac: [MLX Whisper](https://github.com/ml-explore/mlx-examples) on Apple Silicon (faster-whisper on Intel Macs)
 - **Optional AI cleanup** with Claude (Haiku): fixes grammar and punctuation, removes "um"s and false starts, and handles self-corrections. Only the transcribed text is sent, and it costs a fraction of a cent per dictation with your own Anthropic API key.
 - **Left Shift held alone** triggers it. Shift + letter still types capitals normally.
 - A **floating pill** shows a live waveform while you talk and a pulse while it works. It never steals focus.
-- **Tray icon**: pause, copy last dictation, open history, quit.
-- **Starts with Windows**, runs silently in the background.
+- **Tray / menu bar icon**: pause, copy last dictation, open history, quit.
+- **Starts at login**, runs quietly in the background.
 
-## Requirements
+## Download
 
-- Windows 10/11
-- Python 3.12 (python.org or the Microsoft Store)
-- Optional: NVIDIA GPU for faster, more accurate transcription
-- Optional: an [Anthropic API key](https://console.anthropic.com) for cleanup
+Green **Code** button > **Download ZIP**, then unzip it somewhere permanent (e.g. `Documents`). Use the `windows` or `mac` folder.
 
-## Setup
+## Windows setup
 
-1. Download this repo (green **Code** button > **Download ZIP**) and unzip it somewhere permanent, e.g. `Documents\shift-dictate`.
-2. Double-click `1_setup.bat`.
-3. *(NVIDIA GPU)* Double-click `2_setup_gpu.bat`.
-4. *(Optional)* Paste your Anthropic API key into `api_key.txt`.
-5. Double-click `4_start_with_windows.bat`. It starts now and on every login.
+Requirements: Windows 10/11, Python 3.12 (python.org or Microsoft Store). Optional: NVIDIA GPU.
 
-The first launch downloads the speech model (~1.6 GB on GPU, ~250 MB on CPU).
-
-## Usage
+1. In the `windows` folder, double-click `1_setup.bat`.
+2. *(NVIDIA GPU)* Double-click `2_setup_gpu.bat`.
+3. *(Optional)* Paste your Anthropic API key into `api_key.txt`.
+4. Double-click `4_start_with_windows.bat`. It starts now and on every login.
 
 | Action | How |
 |---|---|
-| Dictate | Hold Left Shift, talk, let go |
 | Pause / quit / history | Orange mic icon in the system tray |
-| Custom spellings | Add names/terms to `words.txt`, one per line, then run `restart.bat` |
-| See what's happening | `debug_run.bat` (runs with a visible log) |
+| After editing `api_key.txt` or `words.txt` | `restart.bat` |
+| Troubleshoot | `debug_run.bat` (visible log) |
 | Stop auto-start | Win+R > `shell:startup` > delete "Shift Dictate" |
+
+## Mac setup (beta)
+
+Requirements: macOS 13+, Python 3.10+ ([python.org](https://www.python.org/downloads/macos/) or Homebrew). Apple Silicon recommended.
+
+1. Open **Terminal**, type `bash ` (with a space), drag `mac/setup.sh` into the window, press Return.
+2. When macOS asks, allow **Shift Dictate** for **Microphone**, **Input Monitoring** and **Accessibility** (System Settings > Privacy & Security). If it isn't listed, click **+** and pick `mac/Shift Dictate.app`.
+3. Click 🎙 in the menu bar > **Restart**.
+4. *(Optional)* Paste your Anthropic API key into `mac/api_key.txt`, then 🎙 > **Restart**.
+
+To remove it: `bash mac/uninstall.sh`, then delete the folder.
+
+Mac notes: the pasting shortcut assumes a QWERTY-style layout. The mic indicator (orange dot) stays on because the app keeps a 0.6-second buffer so your first word isn't clipped. The Mac version is new and hasn't been widely tested, so please open an issue if something breaks.
+
+## Custom spellings
+
+Add names and terms to `words.txt`, one per line, then restart. Claude uses them for spelling.
 
 ## Privacy
 
-- Audio is processed on your machine. The mic stream is kept open and holds only the last 0.6 s in memory (so your first word isn't clipped); nothing is recorded unless Left Shift is held.
-- With an API key, the transcribed text is sent to Anthropic for cleanup. Without one, nothing leaves your PC.
+- Audio is processed on your machine. The mic stream holds only the last 0.6 s in memory; nothing is recorded unless Left Shift is held.
+- With an API key, the transcribed text is sent to Anthropic for cleanup. Without one, nothing leaves your computer.
 - `api_key.txt`, `words.txt` and `log.txt` (your dictation history) stay local and are git-ignored.
 
 ## Notes
 
-- Can't type into apps running as Administrator (Windows restriction).
-- Settings (language, sounds, timings, model) are at the top of `dictate.py`.
+- Windows: can't type into apps running as Administrator.
+- Settings (language, sounds, timings, model) are at the top of `dictate.py` / `dictate_mac.py`.
 
 ## License
 

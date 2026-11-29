@@ -4,3 +4,4 @@ api_key.txt
 words.txt
 log.txt
 sounds/
+*.app/
