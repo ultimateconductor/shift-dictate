@@ -69,6 +69,7 @@ import numpy as np            # noqa: E402
 import sounddevice as sd      # noqa: E402
 import pyperclip              # noqa: E402
 import rumps                  # noqa: E402
+import smart                  # noqa: E402
 import objc                   # noqa: E402
 import Quartz                 # noqa: E402
 from AppKit import (          # noqa: E402
@@ -194,22 +195,25 @@ def load_transcriber():
             mlx_whisper.transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32),
                                    path_or_hf_repo=MLX_MODEL, language=LANGUAGE)
 
-            def run(audio):
+            def run(audio, hint=None):
                 r = mlx_whisper.transcribe(audio, path_or_hf_repo=MLX_MODEL, language=LANGUAGE,
-                                           condition_on_previous_text=False)
+                                           condition_on_previous_text=False, initial_prompt=hint)
                 segs = [s for s in r.get("segments", []) if s.get("no_speech_prob", 0) < 0.6]
-                return " ".join(s["text"].strip() for s in segs).strip()
+                return (" ".join(s["text"].strip() for s in segs).strip(),
+                        min((s.get("avg_logprob", 0.0) for s in segs), default=0.0))
             return run, "Apple GPU (large-v3-turbo)"
         except Exception as e:
             log(f"MLX Whisper unavailable ({e}); using CPU model.")
     from faster_whisper import WhisperModel
     m = WhisperModel("small.en" if LANGUAGE == "en" else "small", device="cpu", compute_type="int8")
 
-    def run(audio):
+    def run(audio, hint=None):
         segs, _ = m.transcribe(audio, language=LANGUAGE, beam_size=5, vad_filter=True,
                                vad_parameters={"min_silence_duration_ms": 500},
-                               condition_on_previous_text=False)
-        return " ".join(x.text.strip() for x in segs if x.no_speech_prob < 0.6).strip()
+                               condition_on_previous_text=False, hotwords=hint)
+        segs = [x for x in segs if x.no_speech_prob < 0.6]
+        return (" ".join(x.text.strip() for x in segs).strip(),
+                min((x.avg_logprob for x in segs), default=0.0))
     return run, "CPU (small)"
 
 
@@ -260,7 +264,7 @@ _FILLERS = re.compile(r"(?i)(?<![\w'])(um+|uh+|erm+|uh-huh|hmm+)(?![\w'])[,.]?\s
 def tidy(text):
     text = _FILLERS.sub("", text)
     text = re.sub(r"\s+([,.!?])", r"\1", text)
-    text = re.sub(r"([.!?])(?=[A-Za-z])", r"\1 ", text)
+    text = re.sub(r"(?<=[a-z0-9])([.!?])(?=[A-Z][a-z' ])", r"\1 ", text)
     text = re.sub(r"[ \t]{2,}", " ", text).strip()
     if text and text[0].islower():
         text = text[0].upper() + text[1:]
@@ -361,6 +365,8 @@ class App(rumps.App):
             self.status_item,
             None,
             self.pause_item,
+            rumps.MenuItem("Teach a word…", callback=self.teach),
+            rumps.MenuItem("Open dictionary", callback=self.open_words),
             rumps.MenuItem("Copy last dictation", callback=self.copy_last),
             rumps.MenuItem("Open history", callback=self.open_history),
             None,
@@ -377,7 +383,8 @@ class App(rumps.App):
         self.last_text = ""
         self.transcribe = None
         self.client = None
-        self.vocab = read_text_file("words.txt").replace("\n", ", ")
+        self.words = smart.Dictionary(os.path.join(HERE, "words.txt"))
+        self.voice = smart.VoiceLevel()
         self.panel = None
         self.view = None
         self.hide_at = None
@@ -397,6 +404,27 @@ class App(rumps.App):
     def copy_last(self, _):
         if self.last_text:
             pyperclip.copy(self.last_text)
+
+    def teach(self, _):
+        msg = ("Type a word it should recognise, or a correction like:\n"
+               "wrong word => Right Word\n\nLast dictation: " + (self.last_text[:200] or "(nothing yet)"))
+        try:
+            NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+            r = rumps.Window(message=msg, title="Teach a word", ok="Save", cancel="Cancel",
+                             dimensions=(320, 24)).run()
+            if not r.clicked or not r.text.strip():
+                return
+            wrong, arrow, right = r.text.partition("=>")
+            if self.words.teach(right, wrong) if arrow else self.words.teach(r.text):
+                self.ui.put(("mode", "note", "Learned"))
+        except Exception as e:
+            log(f"Couldn't save word: {e}")
+            self.ui.put(("mode", "error", "Couldn't save"))
+
+    def open_words(self, _):
+        if not os.path.exists(self.words.path):
+            open(self.words.path, "a").close()
+        subprocess.Popen(["open", "-t", self.words.path])
 
     def open_history(self, _):
         subprocess.Popen(["open", LOG_PATH])
@@ -519,17 +547,31 @@ class App(rumps.App):
                 self.ui.put(("sound", "error"))
                 self.ui.put(("mode", "error", "Didn't hear anything"))
                 continue
-            if peak < 0.5:
-                audio = (audio * (0.7 / peak)).astype(np.float32)
+            boosted = (audio * (0.7 / peak)).astype(np.float32) if peak < 0.5 else audio
             try:
                 t0 = time.time()
-                raw = self.transcribe(audio)
+                speech, level = smart.measure_speech(audio, boosted)
+                if speech < smart.MIN_SPEECH:
+                    log(f"No speech found ({secs:.1f}s, level {peak:.3f}, voice {speech:.2f}s).")
+                    self.ui.put(("mode", "error", "Didn't hear anything"))
+                    continue
+                self.words.refresh()  # picks up edits to words.txt without a restart
+                raw, logprob = self.transcribe(boosted, self.words.hotwords())
+                detail = f"voice {speech:.2f}s at {level:.4f}, usual {self.voice.usual():.4f}, confidence {logprob:.2f}"
                 if not raw:
-                    log(f"No speech found ({secs:.1f}s, level {peak:.3f}).")
-                    self.ui.put(("sound", "error"))
+                    log(f"No speech found ({secs:.1f}s, level {peak:.3f}, {detail}).")
                     self.ui.put(("mode", "error", "Didn't catch that"))
                     continue
-                text = tidy(cleanup(self.client, tidy(raw), self.vocab))
+                if (smart.is_phantom(raw, speech, level, self.voice.usual(), logprob)
+                        or (speech < 1.0 and self.words.is_echo(raw))):
+                    log(f"Ignored phantom '{raw}' ({secs:.1f}s, {detail}).")
+                    self.ui.put(("mode", "error", "Didn't hear anything"))
+                    continue
+                if speech > 1.0:
+                    self.voice.add(level)
+                text = self.words.apply(tidy(raw))
+                if self.client is not None:
+                    text = self.words.apply(tidy(cleanup(self.client, text, ", ".join(self.words.words))))
                 self.last_text = text
                 self.ui.put(("mode", "hidden", ""))
                 paste(text if text.endswith(("\n", " ")) else text + " ")

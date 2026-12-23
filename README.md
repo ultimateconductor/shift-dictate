@@ -29,7 +29,7 @@ Requirements: Windows 10/11, Python 3.12 (python.org or Microsoft Store). Option
 | Action | How |
 |---|---|
 | Pause / quit / history | Orange mic icon in the system tray |
-| After editing `api_key.txt` or `words.txt` | `restart.bat` |
+| After editing `api_key.txt` | `restart.bat` |
 | Troubleshoot | `debug_run.bat` (visible log) |
 | Stop auto-start | Win+R > `shell:startup` > delete "Shift Dictate" |
 
@@ -46,9 +46,20 @@ To remove it: `bash mac/uninstall.sh`, then delete the folder.
 
 Mac notes: the pasting shortcut assumes a QWERTY-style layout. The mic indicator (orange dot) stays on because the app keeps a 0.6-second buffer so your first word isn't clipped. The Mac version is new and hasn't been widely tested, so please open an issue if something breaks.
 
-## Custom spellings
+## Teach it your words
 
-Add names and terms to `words.txt`, one per line, then restart. Claude uses them for spelling.
+Pick **Teach a word** from the tray / menu bar icon (on Windows, just click the icon). Add a name it should recognise, or a correction for something it keeps mishearing. It applies from your next dictation, with no restart and no API key needed.
+
+**Open dictionary** opens `words.txt`, where you can edit entries directly, one per line:
+
+```
+Kubernetes
+cooper netties => Kubernetes
+```
+
+## Phantom words
+
+Whisper tends to invent "Thank you" when it's given near-silence. Shift Dictate checks for real voice first, and only accepts stock phrases like that when they're about as loud as you normally speak.
 
 ## Privacy
 

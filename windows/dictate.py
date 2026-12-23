@@ -90,6 +90,7 @@ import numpy as np            # noqa: E402
 import sounddevice as sd      # noqa: E402
 import keyboard               # noqa: E402
 import pyperclip              # noqa: E402
+import smart                  # noqa: E402
 
 
 def read_text_file(name):
@@ -240,7 +241,9 @@ class Overlay:
         try:
             while True:
                 item = self.q.get_nowait()
-                if isinstance(item, tuple):
+                if item == "teach":
+                    self.on_teach()
+                elif isinstance(item, tuple):
                     self.set_state(item[0])
                     self.note = item[1]
                 else:
@@ -360,7 +363,7 @@ _FILLERS = re.compile(r"(?i)(?<![\w'])(um+|uh+|erm+|uh-huh|hmm+)(?![\w'])[,.]?\s
 def tidy(text):
     text = _FILLERS.sub("", text)
     text = re.sub(r"\s+([,.!?])", r"\1", text)      # no space before punctuation
-    text = re.sub(r"([.!?])(?=[A-Za-z])", r"\1 ", text)  # space after sentence end
+    text = re.sub(r"(?<=[a-z0-9])([.!?])(?=[A-Z][a-z' ])", r"\1 ", text)  # space after sentence end
     text = re.sub(r"[ \t]{2,}", " ", text).strip()
     if text and text[0].islower():
         text = text[0].upper() + text[1:]
@@ -370,7 +373,15 @@ def tidy(text):
 
 
 # ---------- paste at cursor ----------
+def clipboard_has_non_text():
+    """A copied screenshot or file, which we'd destroy by borrowing the clipboard."""
+    return bool(user32.CountClipboardFormats()) and not user32.IsClipboardFormatAvailable(13)
+
+
 def paste(text):
+    if clipboard_has_non_text() and "\n" not in text:
+        keyboard.write(text)
+        return
     try:
         old = pyperclip.paste()
     except Exception:
@@ -453,8 +464,10 @@ class App:
         self.last_text = ""
         self.model = None
         self.client = None
-        self.vocab = read_text_file("words.txt").replace("\n", ", ")
+        self.words = smart.Dictionary(os.path.join(HERE, "words.txt"))
+        self.voice = smart.VoiceLevel()
         self.overlay = Overlay(self.ui, self.rec)
+        self.overlay.on_teach = self.open_teach
         self.icon = None
 
     # --- tray ---
@@ -479,6 +492,12 @@ class App:
             except Exception:
                 pass
 
+        def open_words(icon, item):
+            try:
+                os.startfile(self.words.path)
+            except Exception as e:
+                log(f"Couldn't open words.txt: {e}")
+
         def quit_app(icon, item):
             icon.stop()
             os._exit(0)
@@ -487,6 +506,8 @@ class App:
             pystray.MenuItem(lambda i: "Loading..." if not self.ready else "Hold Left Shift to talk",
                              None, enabled=False),
             pystray.MenuItem(lambda i: "Resume" if self.paused else "Pause", toggle_pause),
+            pystray.MenuItem("Teach a word...", lambda icon, item: self.ui.put("teach"), default=True),
+            pystray.MenuItem("Open dictionary", open_words),
             pystray.MenuItem("Copy last dictation", copy_last),
             pystray.MenuItem("Open history", open_history),
             pystray.MenuItem("Quit", quit_app),
@@ -500,6 +521,46 @@ class App:
                 self.icon.notify(msg, "Shift Dictate")
         except Exception:
             pass
+
+    # --- teach a word (runs on the UI thread) ---
+    def open_teach(self):
+        old = getattr(self, "teach_win", None)
+        if old is not None and old.winfo_exists():
+            old.destroy()
+        w = self.teach_win = tk.Toplevel(self.overlay.root)
+        w.title("Teach a word")
+        w.attributes("-topmost", True)
+        w.resizable(False, False)
+        px = int(16 * self.overlay.s)
+        box = tk.Frame(w, padx=px, pady=px)
+        box.pack()
+        font = ("Segoe UI", 10)
+        tk.Label(box, text="Last dictation (copy the wrong word from here)", font=font, anchor="w").pack(fill="x")
+        last = tk.Text(box, width=52, height=4, wrap="word", font=font, relief="solid", bd=1)
+        last.insert("1.0", self.last_text or "(nothing yet)")
+        last.pack(fill="x", pady=(2, px // 2))
+        tk.Label(box, text="It should write", font=font, anchor="w").pack(fill="x")
+        right = tk.Entry(box, font=font, relief="solid", bd=1)
+        right.pack(fill="x", pady=(2, px // 2))
+        tk.Label(box, text="Whenever it hears (optional)", font=font, anchor="w").pack(fill="x")
+        wrong = tk.Entry(box, font=font, relief="solid", bd=1)
+        wrong.pack(fill="x", pady=(2, px // 2))
+
+        def save(_e=None):
+            try:
+                if self.words.teach(right.get(), wrong.get()):
+                    self.ui.put(("note", "Learned"))
+                    w.destroy()
+                else:
+                    right.focus_set()
+            except Exception as e:
+                log(f"Couldn't save word: {e}")
+                self.ui.put(("error", "Couldn't save"))
+
+        tk.Button(box, text="Save", font=font, width=10, command=save).pack(anchor="e")
+        w.bind("<Return>", save)
+        w.bind("<Escape>", lambda _e: w.destroy())
+        w.after(50, lambda: (w.lift(), w.focus_force(), right.focus_set()))
 
     # --- loading ---
     def load(self):
@@ -599,29 +660,46 @@ class App:
                 play("error")
                 self.ui.put(("error", "Didn't hear anything"))
                 continue
-            if peak < 0.5:
-                audio = audio * (0.7 / peak)
+            boosted = audio * (0.7 / peak) if peak < 0.5 else audio
             try:
                 t0 = time.time()
+                speech, level = smart.measure_speech(audio, boosted)
+                if speech < smart.MIN_SPEECH:
+                    log(f"No speech found ({secs:.1f}s, level {peak:.3f}, voice {speech:.2f}s).")
+                    self.ui.put(("error", "Didn't hear anything"))
+                    continue
+                self.words.refresh()  # picks up edits to words.txt without a restart
                 segs, _ = self.model.transcribe(
-                    audio, language=LANGUAGE, beam_size=5,
+                    boosted, language=LANGUAGE, beam_size=5,
                     vad_filter=True, vad_parameters={"min_silence_duration_ms": 500},
-                    condition_on_previous_text=False,
+                    condition_on_previous_text=False, hotwords=self.words.hotwords(),
                 )
                 segs = [x for x in segs if x.no_speech_prob < 0.6]
                 raw = " ".join(x.text.strip() for x in segs).strip()
+                logprob = min((x.avg_logprob for x in segs), default=0.0)
+                detail = f"voice {speech:.2f}s at {level:.4f}, usual {self.voice.usual():.4f}, confidence {logprob:.2f}"
                 if not raw:
-                    log(f"No speech found ({secs:.1f}s, level {peak:.3f}).")
-                    play("error")
+                    log(f"No speech found ({secs:.1f}s, level {peak:.3f}, {detail}).")
                     self.ui.put(("error", "Didn't catch that"))
                     continue
-                text = tidy(cleanup(self.client, tidy(raw), self.vocab))
+                if (smart.is_phantom(raw, speech, level, self.voice.usual(), logprob)
+                        or (speech < 1.0 and self.words.is_echo(raw))):
+                    log(f"Ignored phantom '{raw}' ({secs:.1f}s, {detail}).")
+                    self.ui.put(("error", "Didn't hear anything"))
+                    continue
+                if speech > 1.0:
+                    self.voice.add(level)
+                text = self.words.apply(tidy(raw))
+                if self.client is not None:
+                    text = self.words.apply(tidy(cleanup(self.client, text, ", ".join(self.words.words))))
                 self.last_text = text
                 if not text.endswith(("\n", " ")):
                     text += " "  # so the next dictation doesn't run into this one
                 self.ui.put("hidden")
                 paste(text)
                 log(f"[{secs:.1f}s audio, {time.time() - t0:.1f}s] {text}")
+                if smart.plain(raw) in smart.PHANTOMS:
+                    log(f"  (kept short phrase: {detail})")
             except Exception as e:
                 log(f"Error: {e}")
                 play("error")
